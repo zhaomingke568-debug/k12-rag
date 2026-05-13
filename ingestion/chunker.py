@@ -57,9 +57,11 @@ def split_documents(
     doc_id = str(uuid.uuid4())
     result = []
     for i, chunk in enumerate(chunks):
+        chunk_uuid = str(uuid.uuid4())
         result.append({
             "text": chunk.page_content,
-            "doc_id": doc_id,
+            "uuid": chunk_uuid,        # 全局唯一 ID，图谱关联用
+            "doc_id": doc_id,          # 文档批次 ID
             "subject": subject,
             "grade": grade,
             "chapter": chapter,

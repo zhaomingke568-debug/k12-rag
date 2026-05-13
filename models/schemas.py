@@ -66,6 +66,29 @@ class KnowledgePointResponse(BaseModel):
     data: list[dict] | dict | None = None
 
 
+class GraphHint(BaseModel):
+    """图谱提示信息（轻量级）"""
+    has_prerequisites: bool = False
+    has_related: bool = False
+    has_concepts: bool = False
+    has_formulas: bool = False
+    has_question_types: bool = False
+    found_in_graph: bool = False
+
+
+class GraphNeighbor(BaseModel):
+    """图谱邻居节点"""
+    uuid: str = ""
+    name: str = ""
+    node_type: str = ""
+
+
+class KnowledgePointGraphContext(BaseModel):
+    """知识点图谱上下文"""
+    code: int = 0
+    data: dict | None = None
+
+
 # ==================== 学情分析接口 ====================
 
 class AnalyticsResponse(BaseModel):

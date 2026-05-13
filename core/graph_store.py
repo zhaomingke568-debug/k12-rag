@@ -182,6 +182,27 @@ class GraphStore:
         results = self._manager.execute_query(cypher, {"uuid": uuid})
         return results[0] if results else None
 
+    def find_by_name(
+        self,
+        name: str,
+        node_type: str,
+        subject: str = "",
+    ) -> dict | None:
+        """按标准化名称和类型查找节点（用于跨 chunk 去重）
+
+        使用 name 前缀匹配（允许 LLM 输出名称有细微差异）
+        """
+        cypher = f"""
+        MATCH (n:{node_type})
+        WHERE n.name = $name
+          AND ($subject = '' OR n.subject = $subject)
+        RETURN n.uuid as uuid, n.name as name, labels(n)[0] as node_type,
+               n.subject as subject, n.grade as grade
+        LIMIT 1
+        """
+        results = self._manager.execute_query(cypher, {"name": name, "subject": subject})
+        return results[0] if results else None
+
     def find_nodes(
         self,
         node_type: str,
@@ -387,4 +408,96 @@ class GraphStore:
         LIMIT 20
         """
         params = {"source_uuid": source_uuid, "target_uuid": target_uuid}
+        return self._manager.execute_query(cypher, params)
+
+    # ------------------------------------------------------------------
+    # 图检索方法（供三路融合使用）
+    # ------------------------------------------------------------------
+
+    def find_knowledge_points(self, names: list[str], subject: str = "") -> list[dict]:
+        """根据名称列表查找 KnowledgePoint 节点（实体识别）
+
+        用于：从 query 中识别实体 → 找到图中对应节点
+
+        Returns:
+            list of {"uuid", "name", "node_type", "subject", "grade"}
+        """
+        if not names:
+            return []
+        cypher = """
+        MATCH (n:KnowledgePoint)
+        WHERE n.name IN $names
+          AND ($subject = '' OR n.subject = $subject)
+        RETURN n.uuid as uuid, n.name as name, labels(n)[0] as node_type,
+               n.subject as subject, n.grade as grade
+        """
+        params = {"names": names, "subject": subject}
+        return self._manager.execute_query(cypher, params)
+
+    def get_kp_neighbors(
+        self,
+        kp_uuid: str,
+        edge_types: list[str],
+        limit: int = 5,
+    ) -> list[dict]:
+        """获取知识点的指定类型邻居（出边）
+
+        用于 relation/path 查询：获取 RELATED_TO、PREREQUISITE_OF、HAS_FORMULA 等邻居
+        """
+        rel_pattern = ":|:".join(edge_types)
+        cypher = f"""
+        MATCH (kp {{uuid: $uuid}})-[r:{rel_pattern}]->(neighbor)
+        RETURN neighbor.uuid as uuid, neighbor.name as name,
+               labels(neighbor)[0] as node_type,
+               type(r) as edge_type, r.weight as weight,
+               neighbor.properties as properties
+        LIMIT $limit
+        """
+        params = {"uuid": kp_uuid, "limit": limit}
+        return self._manager.execute_query(cypher, params)
+
+    def get_chunks_by_kp_name(
+        self,
+        kp_name: str,
+        subject: str = "",
+        limit: int = 3,
+    ) -> list[dict]:
+        """根据知识点名称查找关联的 DocumentChunk 节点及其 APPEARS_IN 边
+
+        用于：找到知识点对应的原始 chunk 文本
+        """
+        cypher = """
+        MATCH (kp:KnowledgePoint {name: $kp_name})-[:APPEARS_IN]->(chunk:DocumentChunk)
+        WHERE $subject = '' OR chunk.subject = $subject
+        RETURN chunk.uuid as chunk_uuid, chunk.name as chunk_name,
+               chunk.properties.chunk_uuid as source_chunk_uuid,
+               $kp_name as kp_name
+        LIMIT $limit
+        """
+        params = {"kp_name": kp_name, "subject": subject, "limit": limit}
+        return self._manager.execute_query(cypher, params)
+
+    def get_chapter_subgraph(
+        self,
+        chapter_name: str,
+        subject: str = "",
+        limit: int = 50,
+    ) -> dict:
+        """获取章节下所有知识点及其关系（用于 summary 查询）
+
+        1. 找到 Chapter 节点
+        2. 通过 BELONGS_TO 找到所有知识点
+        3. 查每条知识点的 RELATED_TO/PREREQUISITE_OF/HAS_FORMULA 边
+        """
+        cypher = """
+        MATCH (ch:Chapter {name: $chapter_name})
+        WHERE $subject = '' OR ch.subject = $subject
+        MATCH (kp:KnowledgePoint)-[:BELONGS_TO]->(ch)
+        OPTIONAL MATCH (kp)-[r]->(related)
+        WHERE labels(related)[0] IN ['KnowledgePoint', 'Concept', 'Formula', 'QuestionType']
+        RETURN kp.uuid as kp_uuid, kp.name as kp_name,
+               [r IN collect(r) | {edge_type: type(r), target: related.name, target_type: labels(related)[0]}] as relations
+        LIMIT $limit
+        """
+        params = {"chapter_name": chapter_name, "subject": subject, "limit": limit}
         return self._manager.execute_query(cypher, params)

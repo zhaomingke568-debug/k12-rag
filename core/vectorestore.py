@@ -179,20 +179,14 @@ class K12VectorStore:
         返回按相关性降序排列的文档列表，每项包含 score 和元数据。
         """
         logger.info(f"混合检索: query='{query[:50]}', subject={subject}, grade={grade}, top_k={top_k}")
-        filters = []
-        if subject:
-            filters.append(f"subject == '{subject}'")
-        if grade:
-            filters.append(f"grade == '{grade}'")
-        filter_str = " and ".join(filters) if filters else ""
-        logger.info(f"混合检索 filter_str=={filter_str}")
+        filter_str = self._build_filter_str(subject, grade)
 
         # 1. 稠密检索（Milvus ANN）
-        dense_results = self._dense_search(query, filter_str, top_k)
+        dense_results = self.dense_search(query, filter_str, top_k)
         logger.debug(f"稠密检索返回 {len(dense_results)} 条结果")
 
         # 2. 稀疏检索（本地 BM25）
-        sparse_results = self._sparse_search(query, filter_str, top_k)
+        sparse_results = self.sparse_search(query, filter_str, top_k)
         logger.debug(f"稀疏检索返回 {len(sparse_results)} 条结果")
 
         # 3. RRF 融合
@@ -207,6 +201,23 @@ class K12VectorStore:
         fused = self._rrf_fusion(dense_results, sparse_results, top_k)
         logger.info(f"混合检索完成，最终返回 {len(fused)} 条结果")
         return fused
+
+    def dense_search(self, query: str, filter_str: str | None, top_k: int) -> list[dict]:
+        """Milvus 稠密向量 ANN 搜索（公开方法，供三路融合调用）"""
+        return self._dense_search(query, filter_str or "", top_k)
+
+    def sparse_search(self, query: str, filter_str: str | None, top_k: int) -> list[dict]:
+        """本地 BM25 稀疏检索（公开方法，供三路融合调用）"""
+        return self._sparse_search(query, filter_str or "", top_k)
+
+    def _build_filter_str(self, subject: str | None, grade: str | None) -> str:
+        """构建 Milvus 过滤表达式"""
+        filters = []
+        if subject:
+            filters.append(f"subject == '{subject}'")
+        if grade:
+            filters.append(f"grade == '{grade}'")
+        return " and ".join(filters) if filters else ""
 
     def _dense_search(self, query: str, filter_str: str, top_k: int) -> list[dict]:
         """Milvus 稠密向量 ANN 搜索"""

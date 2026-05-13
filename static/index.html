@@ -392,6 +392,99 @@
     min-width: 20px;
   }
 
+  /* Graph hints badges */
+  .graph-hint-badge {
+    display: inline-flex;
+    gap: 2px;
+    margin-left: 4px;
+    font-size: 12px;
+  }
+  .graph-hint-badge span {
+    cursor: pointer;
+    opacity: 0.8;
+  }
+  .graph-hint-badge span:hover {
+    opacity: 1;
+  }
+
+  /* Knowledge point detail panel */
+  .graph-panel {
+    position: fixed;
+    right: 0;
+    top: 0;
+    width: 420px;
+    height: 100vh;
+    background: white;
+    box-shadow: -4px 0 20px rgba(0,0,0,.12);
+    z-index: 1000;
+    overflow-y: auto;
+    padding: 24px;
+    transform: translateX(100%);
+    transition: transform .3s ease;
+  }
+  .graph-panel.active {
+    transform: translateX(0);
+  }
+  .graph-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 20px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--gray-200);
+  }
+  .graph-panel-header h3 {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .graph-panel-close {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    border: 1px solid var(--gray-200);
+    background: white;
+    cursor: pointer;
+    font-size: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .graph-panel-close:hover {
+    background: var(--gray-50);
+  }
+  .graph-section {
+    margin-bottom: 20px;
+  }
+  .graph-section-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--gray-500);
+    margin-bottom: 8px;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+  }
+  .graph-item {
+    padding: 8px 12px;
+    background: var(--gray-50);
+    border-radius: 6px;
+    margin-bottom: 6px;
+    font-size: 13px;
+  }
+  .graph-item-name {
+    font-weight: 600;
+    color: var(--gray-800);
+  }
+  .graph-item-type {
+    font-size: 11px;
+    color: var(--gray-400);
+    margin-left: 6px;
+  }
+  .graph-empty {
+    color: var(--gray-400);
+    font-size: 13px;
+    font-style: italic;
+  }
+
   /* Responsive */
   @media (max-width: 768px) {
     body { flex-direction: column; }
@@ -716,6 +809,15 @@
       </div>
     </div>
   </div>
+</div>
+
+<!-- 知识点图谱详情面板 -->
+<div class="graph-panel" id="graph-panel">
+  <div class="graph-panel-header">
+    <h3 id="graph-panel-title">知识点详情</h3>
+    <button class="graph-panel-close" onclick="closeGraphPanel()">×</button>
+  </div>
+  <div id="graph-panel-body"></div>
 </div>
 
 <!-- Toast -->
@@ -1145,7 +1247,7 @@ async function loadKnowledgeTree() {
   const body = document.getElementById('knowledge-tree-body');
   body.innerHTML = '<p style="text-align:center;padding:20px"><span class="spinner"></span> 加载中...</p>';
   try {
-    const resp = await fetch(API_BASE + '/api/v1/knowledge-points/tree');
+    const resp = await fetch(API_BASE + '/api/v1/knowledge-points/tree?include_graph_hints=true');
     const result = await resp.json();
     const tree = result.data || [];
     if (tree.length === 0) {
@@ -1158,18 +1260,97 @@ async function loadKnowledgeTree() {
   }
 }
 
+function renderGraphHints(hints) {
+  if (!hints || !hints.found_in_graph) return '';
+  const badges = [];
+  if (hints.has_prerequisites) badges.push('<span title="前置依赖">🔗</span>');
+  if (hints.has_formulas) badges.push('<span title="含公式">📐</span>');
+  if (hints.has_concepts) badges.push('<span title="含概念">💡</span>');
+  if (hints.has_question_types) badges.push('<span title="有题型">📝</span>');
+  if (hints.has_related) badges.push('<span title="相关知识点">🔗</span>');
+  return badges.length > 0 ? '<span class="graph-hint-badge">' + badges.join('') + '</span>' : '';
+}
+
 function renderTreeNodes(nodes, depth = 0) {
   return nodes.map(n => {
     const childrenHtml = n.children && n.children.length ? renderTreeNodes(n.children, depth + 1) : '';
+    const icon = n.children && n.children.length ? '📂' : '📄';
+    const hintsHtml = renderGraphHints(n.graph_hints);
     return `<div style="padding:3px 0 3px ${depth * 24}px">
-      <span class="tree-node-label">
-        ${n.children && n.children.length ? '📂' : '📄'}
+      <span class="tree-node-label" onclick="onKPEmojiClick('${n.id}', '${escapeHtml(n.name)}')">
+        ${icon}
         ${escapeHtml(n.name)}
         <span style="font-size:11px;color:var(--gray-400)">(${escapeHtml(n.subject || '')})</span>
+        ${hintsHtml}
       </span>
       ${childrenHtml}
     </div>`;
   }).join('');
+}
+
+async function onKPEmojiClick(kpId, kpName) {
+  const panel = document.getElementById('graph-panel');
+  const title = document.getElementById('graph-panel-title');
+  const body = document.getElementById('graph-panel-body');
+
+  title.textContent = kpName;
+  body.innerHTML = '<p style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</p>';
+  panel.classList.add('active');
+
+  try {
+    const resp = await fetch(API_BASE + '/api/v1/knowledge-points/' + kpId + '/graph-context');
+    const result = await resp.json();
+
+    if (result.code !== 0 || !result.data) {
+      body.innerHTML = '<p class="graph-empty">获取图谱信息失败</p>';
+      return;
+    }
+
+    const data = result.data;
+    if (!data.found_in_graph) {
+      body.innerHTML = '<p class="graph-empty">该知识点在图谱中未找到（Neo4j 未启用或节点不存在）</p>';
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="graph-section">
+        <div class="graph-section-title">📚 前置知识点</div>
+        ${data.prerequisites && data.prerequisites.length > 0
+          ? data.prerequisites.map(p => `<div class="graph-item"><span class="graph-item-name">${escapeHtml(p.name || '')}</span></div>`).join('')
+          : '<p class="graph-empty">无前置依赖</p>'}
+      </div>
+      <div class="graph-section">
+        <div class="graph-section-title">🔗 相关知识点</div>
+        ${data.related_kps && data.related_kps.length > 0
+          ? data.related_kps.map(p => `<div class="graph-item"><span class="graph-item-name">${escapeHtml(p.name || '')}</span></div>`).join('')
+          : '<p class="graph-empty">无相关知识点</p>'}
+      </div>
+      <div class="graph-section">
+        <div class="graph-section-title">📐 公式</div>
+        ${data.formulas && data.formulas.length > 0
+          ? data.formulas.map(f => `<div class="graph-item"><span class="graph-item-name">${escapeHtml(f.name || '')}</span></div>`).join('')
+          : '<p class="graph-empty">无关联公式</p>'}
+      </div>
+      <div class="graph-section">
+        <div class="graph-section-title">💡 概念</div>
+        ${data.concepts && data.concepts.length > 0
+          ? data.concepts.map(c => `<div class="graph-item"><span class="graph-item-name">${escapeHtml(c.name || '')}</span></div>`).join('')
+          : '<p class="graph-empty">无关联概念</p>'}
+      </div>
+      <div class="graph-section">
+        <div class="graph-section-title">📝 题型</div>
+        ${data.question_types && data.question_types.length > 0
+          ? data.question_types.map(q => `<div class="graph-item"><span class="graph-item-name">${escapeHtml(q.name || '')}</span></div>`).join('')
+          : '<p class="graph-empty">无常见题型</p>'}
+      </div>
+    `;
+  } catch (err) {
+    body.innerHTML = '<p class="graph-empty">获取失败: ' + escapeHtml(err.message) + '</p>';
+  }
+}
+
+function closeGraphPanel() {
+  document.getElementById('graph-panel').classList.remove('active');
 }
 
 async function createKnowledgePoint() {

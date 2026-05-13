@@ -47,7 +47,8 @@ class GraphService:
     @property
     def builder(self) -> GraphBuilder:
         if self._builder is None:
-            self._builder = GraphBuilder()
+            # 传入 graph_store 以支持跨 chunk 全局去重
+            self._builder = GraphBuilder(graph_store=self.graph_store)
         return self._builder
 
     def is_enabled(self) -> bool:
@@ -65,94 +66,41 @@ class GraphService:
     ) -> dict:
         """从 chunk 列表构建图谱
 
+        完整流程（由 GraphBuilder.extract_and_insert 执行）：
+          1. 批量 LLM 抽取（并发）
+          2. 全局标准化 + 跨 chunk 去重
+          3. 查询已存在节点（合并而非重建）
+          4. 插入新节点和边
+
         Args:
             chunks: list of dict，每项包含 text, uuid, chunk_index, doc_id
             subject: 学科
             grade: 年级
 
         Returns:
-            {"nodes_created": N, "edges_created": M, "chunks_processed": K}
+            {"nodes_created": N, "nodes_merged": P, "edges_created": M,
+             "chunks_processed": K, "total_entities": T}
         """
         if not self._enabled:
             logger.info("Neo4j 未启用，跳过图谱构建")
-            return {"nodes_created": 0, "edges_created": 0, "chunks_processed": 0}
+            return {"nodes_created": 0, "nodes_merged": 0, "edges_created": 0,
+                    "chunks_processed": 0, "total_entities": 0}
 
-        logger.info(f"开始构建图谱: {len(chunks)} 个 chunks")
-        total_nodes = 0
-        total_edges = 0
+        # 收集 doc_id
+        doc_ids = list({c.get("doc_id", "") for c in chunks if c.get("doc_id")})
+        doc_id = doc_ids[0] if doc_ids else ""
 
-        # 批量 LLM 抽取
-        extraction_results = await self.builder.extract_batch(chunks, subject, grade)
-
-        # 建立 name→uuid 的映射（用于边的创建）
-        name_to_uuid: dict[tuple[str, str], str] = {}  # (name, node_type) → uuid
-
-        for chunk, result in zip(chunks, extraction_results):
-            chunk_uuid = chunk.get("uuid") or str(uuid.uuid4())
-            chunk_result = await self.builder.extract_from_chunk(
-                chunk_text=chunk.get("text", ""),
+        try:
+            return await self.builder.extract_and_insert(
+                chunks=chunks,
                 subject=subject,
                 grade=grade,
-                doc_chunk_uuid=chunk_uuid,
+                doc_id=doc_id,
             )
-
-            # 创建节点
-            for node in chunk_result.nodes:
-                node_uuid = str(uuid.uuid4())
-                name_to_uuid[(node.name, node.node_type.value)] = node_uuid
-                self.graph_store.create_node(
-                    uuid=node_uuid,
-                    name=node.name,
-                    node_type=node.node_type.value,
-                    subject=subject,
-                    grade=grade,
-                    properties=node.properties,
-                )
-                total_nodes += 1
-
-            # 创建边（需要解析 source_name → source_uuid）
-            for edge in chunk_result.edges:
-                source_key = (edge.source_name, self._infer_node_type(edge.edge_type, "source"))
-                target_key = (edge.target_name, self._infer_node_type(edge.edge_type, "target"))
-                source_uuid = name_to_uuid.get(source_key)
-                target_uuid = name_to_uuid.get(target_key)
-                if source_uuid and target_uuid:
-                    self.graph_store.create_edge(
-                        source_uuid=source_uuid,
-                        target_uuid=target_uuid,
-                        edge_type=edge.edge_type.value,
-                        weight=edge.weight,
-                    )
-                    total_edges += 1
-                else:
-                    logger.debug(
-                        f"边创建跳过（找不到节点）: {edge.source_name}→{edge.target_name}, "
-                        f"source_found={source_uuid is not None}, target_found={target_uuid is not None}"
-                    )
-
-        logger.info(
-            f"图谱构建完成: {total_nodes} 节点, {total_edges} 边, "
-            f"{len(chunks)} chunks 处理"
-        )
-        return {
-            "nodes_created": total_nodes,
-            "edges_created": total_edges,
-            "chunks_processed": len(chunks),
-        }
-
-    def _infer_node_type(self, edge_type: EdgeType, end: str) -> str:
-        """根据边类型推断节点类型（启发式）"""
-        type_map: dict[EdgeType, tuple[str, str]] = {
-            EdgeType.BELONGS_TO: ("KnowledgePoint", "Chapter"),
-            EdgeType.HAS_CONCEPT: ("KnowledgePoint", "Concept"),
-            EdgeType.HAS_FORMULA: ("KnowledgePoint", "Formula"),
-            EdgeType.PREREQUISITE_OF: ("KnowledgePoint", "KnowledgePoint"),
-            EdgeType.RELATED_TO: ("KnowledgePoint", "KnowledgePoint"),
-            EdgeType.APPEARS_IN: ("KnowledgePoint", "DocumentChunk"),
-            EdgeType.TESTED_AS: ("KnowledgePoint", "QuestionType"),
-        }
-        idx = 0 if end == "source" else 1
-        return type_map.get(edge_type, ("KnowledgePoint", "KnowledgePoint"))[idx]
+        except Exception as e:
+            logger.error(f"图谱构建失败: {e}", exc_info=True)
+            return {"nodes_created": 0, "nodes_merged": 0, "edges_created": 0,
+                    "chunks_processed": 0, "total_entities": 0, "error": str(e)}
 
     # ==================================================================
     # 图谱查询

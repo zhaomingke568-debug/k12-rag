@@ -1,7 +1,11 @@
 """知识点管理接口：知识点的增删查"""
 
 from fastapi import APIRouter, HTTPException
-from models.schemas import KnowledgePointCreate, KnowledgePointResponse
+from models.schemas import (
+    KnowledgePointCreate,
+    KnowledgePointResponse,
+    KnowledgePointGraphContext,
+)
 from services.knowledge_service import KnowledgeService
 from utils.logger import logger
 
@@ -42,3 +46,25 @@ async def delete_knowledge_point(kp_id: str):
     if not success:
         raise HTTPException(status_code=404, detail="知识点不存在")
     return {"code": 0, "message": "删除成功"}
+
+
+@router.get("/{kp_id}/graph-context", response_model=KnowledgePointGraphContext)
+async def get_knowledge_point_graph_context(kp_id: str):
+    """获取知识点的图谱上下文（前置依赖链、相关知识点、公式、概念、题型）"""
+    if knowledge_service is None:
+        raise HTTPException(status_code=503, detail="知识点服务未初始化")
+    result = await knowledge_service.get_knowledge_point_graph_context(kp_id)
+    if result.get("code") == 1:
+        raise HTTPException(status_code=404, detail=result.get("message"))
+    return KnowledgePointGraphContext(data=result.get("data"))
+
+
+@router.get("/{kp_id}/hints")
+async def get_knowledge_point_hints(kp_id: str):
+    """获取单个知识点的图谱提示信息（轻量级探测）"""
+    if knowledge_service is None:
+        raise HTTPException(status_code=503, detail="知识点服务未初始化")
+    result = await knowledge_service.get_knowledge_point_hints(kp_id)
+    if result.get("code") == 1:
+        raise HTTPException(status_code=404, detail=result.get("message"))
+    return result
